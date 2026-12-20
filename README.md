@@ -28,7 +28,9 @@ Website informasi dan administrasi untuk kelas V SDS Muhammadiyah 2 Tanjungpanda
 
 ## GitHub Pages
 
-Aktifkan di **Repository Settings → Pages → Build and deployment → Deploy from a branch**, pilih `main` dan folder `/ (root)`. Setelah konfigurasi Supabase di-commit, halaman publik dapat dibuka tanpa login; menu admin memerlukan akun yang tercantum di `class_admins`.
+Workflow GitHub Actions di `.github/workflows/pages.yml` memublikasikan isi repository setiap ada push ke `main`. Jika deployment pertama meminta sumber Pages, buka **Repository Settings → Pages → Build and deployment** dan pilih **GitHub Actions**. URL situs akan muncul di deployment workflow saat selesai.
+
+Setelah konfigurasi Supabase di-commit, halaman publik dapat dibuka tanpa login; menu admin memerlukan akun yang tercantum di `class_admins`.
 
 ## Data dan akses
 
