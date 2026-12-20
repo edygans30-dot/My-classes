@@ -95,26 +95,29 @@ th{color:var(--muted);font-weight:600;font-size:12px;text-transform:uppercase;le
   <div class="box">
     <h3>Masuk sebagai Admin</h3>
     <div class="row" style="flex-direction:column;align-items:stretch">
-      <input type="password" id="pwd" placeholder="Kata sandi admin">
+      <input type="email" id="email" placeholder="Email admin" autocomplete="username">
+      <input type="password" id="pwd" placeholder="Kata sandi" autocomplete="current-password">
+      <small id="loginHelp" style="color:var(--muted)">Masuk dengan akun admin sekolah.</small>
       <div class="row"><button class="btn ghost" data-act="close-modal">Batal</button><button class="btn" data-act="do-login">Masuk</button></div>
     </div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
 <script>
 // ===== PENGATURAN =====
-// Kata sandi hanya dilindungi sebagai hash browser; autentikasi sungguhan memerlukan backend.
-// Credential awal ini adalah penghalang sederhana dan dapat diganti dari menu Pengaturan.
-const INITIAL_ADMIN_CREDENTIAL = {
-  salt: "rgknYSCFhp0I1QvLTbmb9Q==",
-  hash: "zGnCZZPBGT9U6qheH7/7+GVzNQO1b7R9WfMWndqx7G4="
-};
-const PASS_STORE_KEY = "mc-pass-v2";
+// Isi URL dan publishable/anon key dari Supabase. Jangan pernah menaruh service_role key di browser.
+const SUPABASE_URL = "";
+const SUPABASE_ANON_KEY = "";
 const STORE_KEY = "myclasses-v1";
+const CLOUD_CONFIGURED = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+const cloudClient = CLOUD_CONFIGURED && window.supabase
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
 
 const PAGES = [
   {id:"beranda",label:"Beranda",icon:"🏠",group:"Publik"},
@@ -142,44 +145,94 @@ const defaultState = () => ({
   profile: { sekolah: "SDS Muhammadiyah 2 Tanjungpandan", kelas: "V (Lima)", fase: "C", kurikulum: "Kurikulum Merdeka", tahun: "2026/2027", semester: "Ganjil", kepsek: "", wali: "" }
 });
 let state;
-try { state = Object.assign(defaultState(), JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); }
-catch(e){ state = defaultState(); }
-function save(){ try{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }catch(e){} }
+let legacyState = defaultState();
+try { legacyState = Object.assign(defaultState(), JSON.parse(localStorage.getItem(STORE_KEY) || "{}")); }
+catch(e){ legacyState = defaultState(); }
+state = CLOUD_CONFIGURED ? defaultState() : legacyState;
+let cloudUser = null, cloudLoaded = false, cloudSaveTimer = null;
+localStorage.removeItem("mc-pass");
+localStorage.removeItem("mc-pass-v2");
+sessionStorage.removeItem("mc-admin");
+function publicStateSnapshot(){
+  const profile = state.profile;
+  return {
+    announcements: state.announcements || [],
+    schedule: state.schedule || [],
+    galeri: state.galeri || [],
+    profile: {
+      sekolah: profile.sekolah,
+      kelas: profile.kelas,
+      fase: profile.fase,
+      kurikulum: profile.kurikulum,
+      tahun: profile.tahun,
+      semester: profile.semester,
+      logo: profile.logo || ""
+    },
+    studentCounts: {
+      total: state.students.length,
+      lakiLaki: state.students.filter(s => s.jk === "L").length,
+      perempuan: state.students.filter(s => s.jk === "P").length
+    }
+  };
+}
+function applyPublicState(payload){
+  const base = defaultState();
+  state = {
+    ...base,
+    announcements: Array.isArray(payload.announcements) ? payload.announcements : [],
+    schedule: Array.isArray(payload.schedule) ? payload.schedule : [],
+    galeri: Array.isArray(payload.galeri) ? payload.galeri : [],
+    profile: { ...base.profile, ...(payload.profile || {}) },
+    publicStudentCounts: payload.studentCounts || { total:0, lakiLaki:0, perempuan:0 }
+  };
+}
+function normalizeState(payload){
+  const base = defaultState();
+  return {
+    ...base,
+    ...payload,
+    students: Array.isArray(payload.students) ? payload.students : [],
+    announcements: Array.isArray(payload.announcements) ? payload.announcements : [],
+    schedule: Array.isArray(payload.schedule) ? payload.schedule : [],
+    profile: { ...base.profile, ...(payload.profile || {}) }
+  };
+}
+async function loadPublicState(){
+  if (!cloudClient) return;
+  const { data, error } = await cloudClient.from("class_public").select("payload").eq("id", 1).maybeSingle();
+  if (error) throw error;
+  if (data?.payload) applyPublicState(data.payload);
+}
+async function persistCloudState(){
+  if (!cloudClient || !cloudUser || !cloudLoaded) return;
+  const privateResult = await cloudClient.from("class_private")
+    .upsert({ id:1, payload:state }, { onConflict:"id" });
+  if (privateResult.error) throw privateResult.error;
+  const publicResult = await cloudClient.from("class_public")
+    .upsert({ id:1, payload:publicStateSnapshot() }, { onConflict:"id" });
+  if (publicResult.error) throw publicResult.error;
+}
+function scheduleCloudSave(){
+  if (!cloudClient || !cloudUser || !cloudLoaded) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(() => {
+    persistCloudState().catch(error => toast("Gagal menyimpan ke cloud: " + error.message));
+  }, 350);
+}
+function save(){
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+  catch(e){ toast("Gagal menyimpan data lokal: " + e.message); }
+  scheduleCloudSave();
+}
 
 // ===== UTIL =====
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const todayISO = () => new Date().toISOString().slice(0,10);
-const isAdmin = () => sessionStorage.getItem("mc-admin") === "1";
+const isAdmin = () => Boolean(cloudUser);
 let toastTimer;
 function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("show"),2200); }
 function uid(){ return Math.random().toString(36).slice(2,9); }
-function bytesToBase64(bytes){ return btoa(String.fromCharCode(...new Uint8Array(bytes))); }
-function base64ToBytes(value){ return Uint8Array.from(atob(value), c => c.charCodeAt(0)); }
-async function derivePassword(password, salt){
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({
-    name:"PBKDF2",
-    salt,
-    iterations:150000,
-    hash:"SHA-256"
-  }, key, 256);
-  return bytesToBase64(bits);
-}
-async function setAdminPassword(password){
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  localStorage.setItem(PASS_STORE_KEY, JSON.stringify({ salt: bytesToBase64(salt), hash: await derivePassword(password, salt) }));
-}
-async function verifyAdminPassword(password){
-  let credential;
-  try { credential = JSON.parse(localStorage.getItem(PASS_STORE_KEY)); } catch(e){ credential = null; }
-  if (!credential) return false;
-  const salt = base64ToBytes(credential.salt);
-  return await derivePassword(password, salt) === credential.hash;
-}
-if (!localStorage.getItem(PASS_STORE_KEY)){
-  localStorage.setItem(PASS_STORE_KEY, JSON.stringify(INITIAL_ADMIN_CREDENTIAL));
-}
 
 // ===== NAVIGASI =====
 function currentPage(){ return (location.hash.slice(1) || "beranda"); }
@@ -205,7 +258,10 @@ function render(){
   let page = PAGES.find(p => p.id === id) || PAGES[0];
   if (page.admin && !isAdmin()){ openLogin(page.id); page = PAGES[0]; }
   $("#pageTitle").textContent = page.label;
-  if ($("#semSel")) $("#semSel").value = semesterKey();
+  if ($("#semSel")){
+    $("#semSel").value = semesterKey();
+    $("#semSel").disabled = CLOUD_CONFIGURED && !isAdmin();
+  }
   $(".brand .logo").outerHTML = state.profile.logo ? `<img class="logo" src="${state.profile.logo}" alt="" style="width:34px;height:34px;object-fit:contain;border-radius:6px">` : `<span class="logo">🏫</span>`;
   document.title = page.label + " · My Classes";
   renderNav();
@@ -215,34 +271,107 @@ function render(){
 
 // ===== LOGIN =====
 let pendingPage = null;
-function openLogin(target){ pendingPage = target || null; $("#modal").hidden = false; $("#pwd").value = ""; setTimeout(()=>$("#pwd").focus(),30); }
+function openLogin(target){
+  pendingPage = target || null;
+  $("#modal").hidden = false;
+  $("#email").value = "";
+  $("#pwd").value = "";
+  $("#loginHelp").textContent = cloudClient
+    ? "Masuk dengan akun admin sekolah."
+    : CLOUD_CONFIGURED
+      ? "Supabase SDK gagal dimuat. Periksa koneksi internet."
+      : "Supabase belum dikonfigurasi. Ikuti langkah setup di README.";
+  setTimeout(()=>$("#email").focus(),30);
+}
 function closeModal(){ $("#modal").hidden = true; }
 async function doLogin(){
-  if (await verifyAdminPassword($("#pwd").value)){
-    sessionStorage.setItem("mc-admin","1");
+  if (!cloudClient){ toast("Supabase belum dikonfigurasi. Ikuti README."); return; }
+  const { data, error } = await cloudClient.auth.signInWithPassword({
+    email:$("#email").value.trim(),
+    password:$("#pwd").value
+  });
+  if (error){ toast("Login gagal: " + error.message); return; }
+  try {
+    await activateCloudSession(data.user);
     closeModal();
-    toast("Berhasil masuk sebagai admin");
-    if (pendingPage) location.hash = pendingPage; else render();
-    pendingPage = null;
-    render();
-  } else {
-    toast("Kata sandi salah");
-    $("#pwd").value = "";
+    if (cloudUser){
+      toast("Berhasil masuk sebagai admin");
+      if (pendingPage) location.hash = pendingPage;
+      pendingPage = null;
+      render();
+    }
+  } catch(err){
+    toast("Gagal memuat data cloud: " + err.message);
   }
 }
-function logout(){ sessionStorage.removeItem("mc-admin"); toast("Anda sudah keluar"); if (PAGES.find(p=>p.id===currentPage())?.admin) go("beranda"); else render(); }
+async function logout(){
+  if (cloudClient){
+    const { error } = await cloudClient.auth.signOut();
+    if (error){ toast("Gagal keluar: " + error.message); return; }
+  }
+  cloudUser = null;
+  cloudLoaded = false;
+  state = defaultState();
+  try { await loadPublicState(); } catch(error){ toast("Gagal memuat halaman publik: " + error.message); }
+  toast("Anda sudah keluar");
+  if (PAGES.find(p=>p.id===currentPage())?.admin) go("beranda"); else render();
+}
+
+async function activateCloudSession(user){
+  const { data: isAllowed, error: roleError } = await cloudClient.rpc("is_class_admin");
+  if (roleError) throw roleError;
+  if (!isAllowed){
+    await cloudClient.auth.signOut();
+    cloudUser = null;
+    toast("Akun ini tidak memiliki akses admin.");
+    return;
+  }
+  cloudUser = user;
+  const { data, error } = await cloudClient.from("class_private").select("payload").eq("id",1).maybeSingle();
+  if (error) throw error;
+  if (data?.payload){
+    state = normalizeState(data.payload);
+  } else {
+    state = normalizeState(legacyState);
+  }
+  cloudLoaded = true;
+  save();
+}
+
+async function initializeCloud(){
+  if (!CLOUD_CONFIGURED) return;
+  if (!cloudClient){
+    toast("Supabase SDK gagal dimuat.");
+    return;
+  }
+  try {
+    const { data, error } = await cloudClient.auth.getSession();
+    if (error) throw error;
+    if (data.session){
+      await activateCloudSession(data.session.user);
+      if (cloudUser) closeModal();
+    } else await loadPublicState();
+    render();
+  } catch(error){
+    toast("Gagal menghubungkan Supabase: " + error.message);
+  }
+}
 
 // ===== TAMPILAN HALAMAN =====
 const VIEWS = {
   beranda(){
-    const s = state.students, L = s.filter(x=>x.jk==="L").length, P = s.filter(x=>x.jk==="P").length;
+    const counts = state.publicStudentCounts || {
+      total:state.students.length,
+      lakiLaki:state.students.filter(x=>x.jk==="L").length,
+      perempuan:state.students.filter(x=>x.jk==="P").length
+    };
     const last = state.announcements[0];
     return `
       <div class="notice">Selamat datang di <b>My Classes</b>, website informasi kelas V SDS Muhammadiyah 2 Tanjungpandan.</div>
       <div class="stats">
-        <div class="stat"><small>Jumlah siswa</small><b>${s.length}</b></div>
-        <div class="stat"><small>Laki-laki</small><b>${L}</b></div>
-        <div class="stat"><small>Perempuan</small><b>${P}</b></div>
+        <div class="stat"><small>Jumlah siswa</small><b>${counts.total}</b></div>
+        <div class="stat"><small>Laki-laki</small><b>${counts.lakiLaki}</b></div>
+        <div class="stat"><small>Perempuan</small><b>${counts.perempuan}</b></div>
         <div class="stat"><small>Tahun pelajaran</small><b style="font-size:20px">${esc(state.profile.tahun)}</b></div>
       </div>
       <div class="card"><h2>Pengumuman terbaru</h2>
@@ -647,8 +776,11 @@ VIEWS.pengaturan = () => {
   <div class="card"><h2>Absensi</h2>
     <form data-form="late" class="row"><label style="flex:0 0 auto">Batas terlambat&nbsp;</label><input type="time" name="jam" value="${batasTerlambat()}" style="flex:0 0 150px"><button class="btn auto" type="submit">Simpan</button></form></div>
   <div class="card"><h2>Keamanan</h2>
-    <form data-form="pass"><div class="row"><input type="password" name="baru" placeholder="Kata sandi baru (min. 6 karakter)" required><input type="password" name="ulang" placeholder="Ulangi kata sandi baru" required><button class="btn auto" type="submit">Ganti</button></div>
-    <p style="color:var(--muted);font-size:13px">Hanya berlaku di browser ini. Login yang lebih aman menyusul bersama Supabase.</p></form></div>
+    <form data-form="pass"><div class="row"><input type="password" name="baru" placeholder="Kata sandi baru" autocomplete="new-password" required><input type="password" name="ulang" placeholder="Ulangi kata sandi baru" autocomplete="new-password" required><button class="btn auto" type="submit">Ganti</button></div>
+    <p style="color:var(--muted);font-size:13px">Kata sandi akun admin Supabase.</p></form></div>
+  <div class="card"><h2>Penyimpanan cloud</h2>
+    <p style="color:var(--muted);font-size:13px">${cloudClient ? `Terhubung dengan Supabase${cloudUser ? " sebagai " + esc(cloudUser.email) : ""}.` : CLOUD_CONFIGURED ? "Konfigurasi terisi, tetapi SDK Supabase tidak termuat." : "Belum dikonfigurasi. Ikuti petunjuk Supabase di README repositori."}</p>
+    <p style="color:var(--muted);font-size:13px">Data siswa, absensi, dan nilai hanya tersedia untuk admin. Halaman publik hanya menerima profil, jadwal, pengumuman, galeri, dan jumlah siswa.</p></div>
   <div class="card"><h2>Data</h2><p style="color:var(--muted);font-size:13px;margin-top:0">Menghapus semua data siswa, absensi, nilai, dan pengaturan di browser ini. Tindakan ini tidak bisa dibatalkan.</p>
     <button class="btn danger" data-act="reset-data">${resetArmed ? "Klik lagi untuk menghapus semua" : "Hapus semua data"}</button></div>`;
 };
@@ -987,7 +1119,7 @@ document.addEventListener("click", e => {
   else if (act === "qr-stop"){ stopScan(); toast("Scan dihentikan"); }
   else if (act === "reset-data"){
     if (!resetArmed){ resetArmed = true; render(); toast("Klik sekali lagi untuk menghapus semua data"); }
-    else { localStorage.removeItem(STORE_KEY); state = defaultState(); resetArmed = false; render(); toast("Semua data sudah dihapus"); }
+    else { localStorage.removeItem(STORE_KEY); state = defaultState(); resetArmed = false; save(); render(); toast("Semua data sudah dihapus"); }
   }
   else if (act === "hapus-logo"){ state.profile = { ...state.profile, logo: "" }; save(); toast("Logo dihapus"); render(); }
   else if (act === "cetak-pdf"){ cetakPdfKartu(); }
@@ -1018,7 +1150,7 @@ document.addEventListener("input", e => {
   if (e.target.id === "cari") $("#tbl").innerHTML = tabelSiswa(e.target.value);
 });
 
-document.addEventListener("submit", e => {
+document.addEventListener("submit", async e => {
   const f = e.target.closest("[data-form]");
   if (!f) return;
   e.preventDefault();
@@ -1048,7 +1180,10 @@ document.addEventListener("submit", e => {
   } else if (kind === "pass"){
     if (d.baru.length < 6){ toast("Kata sandi minimal 6 karakter"); return; }
     if (d.baru !== d.ulang){ toast("Konfirmasi kata sandi tidak sama"); return; }
-    setAdminPassword(d.baru).then(() => { f.reset(); toast("Kata sandi diganti di browser ini"); });
+    const { error } = await cloudClient.auth.updateUser({ password:d.baru });
+    if (error){ toast("Gagal mengganti kata sandi: " + error.message); return; }
+    f.reset();
+    toast("Kata sandi akun admin diperbarui");
     return;
   } else if (kind === "identitas"){
     pindahSemester(d.semester);
@@ -1116,6 +1251,7 @@ document.addEventListener("change", e => {
 
 document.addEventListener("change", e => {
   if (e.target.id === "semSel"){
+    if (CLOUD_CONFIGURED && !isAdmin()) return;
     pindahSemester(e.target.value);
     render();
     toast("Pindah ke semester " + e.target.value);
@@ -1123,6 +1259,7 @@ document.addEventListener("change", e => {
 });
 
 $("#pwd").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("#email").addEventListener("keydown", e => { if (e.key === "Enter") $("#pwd").focus(); });
 $("#authBtn").addEventListener("click", () => { const a=$("#authBtn").dataset.act; if (a==="logout") logout(); else openLogin(null); });
 $("#menuBtn").addEventListener("click", () => $("#side").classList.toggle("open"));
 $("#themeBtn").addEventListener("click", () => {
@@ -1133,6 +1270,7 @@ $("#themeBtn").addEventListener("click", () => {
 document.documentElement.dataset.theme = localStorage.getItem("mc-theme") || "light";
 window.addEventListener("hashchange", render);
 render();
+initializeCloud();
 </script>
 </body>
 </html>

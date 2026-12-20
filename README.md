@@ -1,19 +1,38 @@
 # My Classes
 
-Website informasi dan administrasi untuk kelas V SDS Muhammadiyah 2 Tanjungpandan.
+Website informasi dan administrasi untuk kelas V SDS Muhammadiyah 2 Tanjungpandan. Halaman publik membaca data terbatas dari Supabase; data siswa, absensi, dan nilai hanya dapat dibaca/diubah admin yang diizinkan melalui Row Level Security (RLS).
 
-## Menjalankan secara lokal
+## Setup Supabase
 
-```bash
-python3 -m http.server 4173
-```
+1. Buat proyek di [Supabase](https://supabase.com/) dan aktifkan provider **Email** di Authentication.
+2. Buat akun admin sekolah di **Authentication → Users**. Nonaktifkan pendaftaran publik jika admin dibuat manual.
+3. Buka **SQL Editor**, jalankan isi [`supabase/schema.sql`](supabase/schema.sql).
+4. Salin UUID akun admin dari Authentication → Users, lalu daftarkan di SQL Editor:
 
-Buka `http://localhost:4173`.
+   ```sql
+   insert into public.class_admins (user_id)
+   values ('UUID-AKUN-ADMIN');
+   ```
 
-## Fitur
+5. Salin Project URL dan **publishable key** (atau legacy `anon` key) dari **Project Settings → API**. Isi nilai `SUPABASE_URL` dan `SUPABASE_ANON_KEY` di bagian atas `index.html`.
 
-- Pengumuman, jadwal, profil, dan galeri
-- Data siswa dan absensi
-- Nilai, leger, rapor, dan kartu QR
-- Login admin berbasis browser
-- Penyimpanan data dengan `localStorage`
+   **Jangan pernah** memasukkan `service_role` key atau secret key ke `index.html` atau repository.
+
+6. Jalankan lokal dengan:
+
+   ```bash
+   python3 -m http.server 4173
+   ```
+
+   Buka `http://localhost:4173`, lalu masuk menggunakan email dan kata sandi admin. Saat pertama kali masuk, data lokal di browser tersebut diunggah jika tabel cloud belum berisi data.
+
+## GitHub Pages
+
+Aktifkan di **Repository Settings → Pages → Build and deployment → Deploy from a branch**, pilih `main` dan folder `/ (root)`. Setelah konfigurasi Supabase di-commit, halaman publik dapat dibuka tanpa login; menu admin memerlukan akun yang tercantum di `class_admins`.
+
+## Data dan akses
+
+- `class_public` hanya berisi pengumuman, jadwal, galeri, profil publik, dan hitungan siswa.
+- `class_private` berisi data administrasi; RLS membatasi seluruh akses ke admin terdaftar.
+- Browser menyimpan salinan lokal untuk mendukung pemulihan data dan migrasi pertama. Supabase Auth mengelola sesi login admin.
+- Jangan mengunggah data siswa ke proyek sebelum mengaktifkan RLS dan mendaftarkan admin sesuai langkah di atas.
