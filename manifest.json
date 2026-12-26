@@ -1,0 +1,13 @@
+{
+  "name": "My Classes",
+  "short_name": "My Classes",
+  "description": "Administrasi kelas V SDS Muhammadiyah 2 Tanjungpandan",
+  "lang": "id",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f8fc",
+  "theme_color": "#0b2545",
+  "icons": []
+}
